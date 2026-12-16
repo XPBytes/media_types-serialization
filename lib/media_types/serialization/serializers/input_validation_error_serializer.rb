@@ -41,12 +41,12 @@ module MediaTypes
           escaped_error = escape_text(error.message, context)
           escaped_input = escape_text(original_input, context)
 
-          input = OpenStruct.new(
+          input = {
             original_identifier: input_identifier,
             escaped_error: escaped_error,
             escaped_input: escaped_input,
             css: CommonCSS.css,
-          )
+          }
 
           template = ERB.new <<-TEMPLATE
             <html lang="en">
@@ -87,7 +87,7 @@ module MediaTypes
               </body>
             </html>
           TEMPLATE
-          template.result(input.instance_eval { binding })
+          template.result_with_hash(input)
         end
       end
     end

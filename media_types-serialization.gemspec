@@ -26,10 +26,11 @@ Gem::Specification.new do |spec|
       'public gem pushes.'
   end
 
-  # Specify which files should be added to the gem when it is released.
-  # The `git ls-files -z` loads the files in the RubyGem that have been added into git.
+  # Ship only the library and its documentation: the files under lib/ that are in git, plus the
+  # README, LICENSE and CHANGELOG. Everything else (CI, editor settings, tests) stays out of the gem
+  # and so out of the Debian source package that gem2deb makes from it.
   spec.files         = Dir.chdir(File.expand_path('..', __FILE__)) do
-    `git ls-files -z`.split("\x0").reject { |f| f.match(%r{^(test|spec|features)/}) }
+    `git ls-files -z -- lib README.md LICENSE.txt CHANGELOG.md`.split("\x0")
   end
   spec.bindir        = 'exe'
   spec.executables   = spec.files.grep(%r{^exe/}) { |f| File.basename(f) }
@@ -41,7 +42,6 @@ Gem::Specification.new do |spec|
 
   spec.add_development_dependency 'awesome_print'
   spec.add_development_dependency 'bundler'
-  spec.add_development_dependency 'rails', '~> 6.1.7.10'
   spec.add_development_dependency 'rake', '~> 13.0'
   spec.add_development_dependency 'minitest', '~> 5.17'
   spec.add_development_dependency 'oj'
