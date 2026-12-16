@@ -89,6 +89,9 @@ class MediaTypes::NegotiationTest < Minitest::Test
   class NotFound < StandardError
   end
 
+  class Rejected < StandardError
+  end
+
   class BaseController < ActionController::Metal
     include AbstractController::Callbacks
     include AbstractController::Rendering
@@ -111,10 +114,19 @@ class MediaTypes::NegotiationTest < Minitest::Test
       p.status_code :not_found
     end
 
+    output_error Rejected do |p, _error|
+      p.title 'Thing rejected', lang: 'en'
+      p.status_code :unprocessable_entity
+    end
+
     freeze_io!
 
     def show
       render_media(name: 'thing')
+    end
+
+    def rejected
+      raise Rejected, 'Thing rejected'
     end
 
     def json_only
@@ -145,6 +157,22 @@ class MediaTypes::NegotiationTest < Minitest::Test
 
     def index
       render_media(consumed: self.class.consumed)
+    end
+  end
+
+  class ViewerErrorController < BaseController
+    allow_output_serializer ThingSerializer
+    allow_api_viewer serializer: RecordingViewer
+
+    output_error NotFound do |p, _error|
+      p.title 'No such thing', lang: 'en'
+      p.status_code :not_found
+    end
+
+    freeze_io!
+
+    def missing
+      raise NotFound, 'No such thing'
     end
   end
 
@@ -197,6 +225,24 @@ class MediaTypes::NegotiationTest < Minitest::Test
 
     assert_equal 404, @response.status
     assert_equal 'application/problem+json', media_type
+  end
+
+  # Problem status
+
+  def test_problem_with_status_symbol_renamed_by_rack_keeps_its_status
+    # https://github.com/XPBytes/media_types-serialization/issues/319
+    dispatch ThingController, :rejected, accept: "#{THING_V1}, application/problem+json; q=0.5"
+
+    assert_equal 422, @response.status
+    assert_equal 'application/problem+json', media_type
+  end
+
+  def test_problem_in_api_viewer_keeps_its_status
+    RecordingViewer.output = nil
+    dispatch ViewerErrorController, :missing, accept: 'text/html', query: 'api_viewer=last'
+
+    assert_equal 404, @response.status
+    assert_equal 'viewer', @response.body
   end
 
   # Vary

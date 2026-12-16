@@ -69,10 +69,35 @@ class MediaTypes::ProblemTest < Minitest::Test
     rescue FooError => e
       @controller.rescue_with_handler e
     end
+    assert_equal 403, @response.status
     assert_equal 'application/problem+json', @response.content_type.split(';').first
 
     result = Oj.load(@response.body)
     assert_equal( 'nl-NL', result['title'] )
+  end
+
+  def test_status_code_resolves_symbols_and_integers
+    problem = MediaTypes::Problem.new(FooError.new('test'))
+
+    problem.status_code :forbidden
+    assert_equal 403, problem.response_status_code
+
+    problem.status_code 404
+    assert_equal 404, problem.response_status_code
+  end
+
+  def test_status_code_resolves_symbols_renamed_by_rack
+    # Rack 3.1 renamed :unprocessable_entity to :unprocessable_content, but still accepts the old name.
+    problem = MediaTypes::Problem.new(FooError.new('test'))
+    problem.status_code :unprocessable_entity
+
+    assert_equal 422, problem.response_status_code
+  end
+
+  def test_status_code_rejects_unknown_symbols
+    problem = MediaTypes::Problem.new(FooError.new('test'))
+
+    assert_raises(ArgumentError) { problem.status_code :not_a_status }
   end
 
   def test_docs_output
