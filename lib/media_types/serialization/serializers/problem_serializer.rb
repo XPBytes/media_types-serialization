@@ -50,7 +50,7 @@ module MediaTypes
           )
           translation_entry = accept_language_header.map do |locale|
             problem.translations.keys.find do |l|
-              l.starts_with? locale.locale
+              l.start_with? locale.locale
             end
           end.compact.first || problem.translations.keys.first
           translation = problem.translations[translation_entry]

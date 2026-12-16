@@ -18,6 +18,7 @@
 - 🐛 Fix `NoOutputSerializersDefinedError` not showing its message.
 - 🐛 Fix [problem status ignored for renamed or unknown status symbols](https://github.com/XPBytes/media_types-serialization/issues/319).
 - 🐛 Fix status code dropped when rendering through the API viewer.
+- 🐛 Fix the API viewer's reply form never sending the CSRF token.
 - 🐛 Fix the controller's `serialize` helper raising `ArgumentError` without `serializer:`
 
 ### Upgrading from 2.x
