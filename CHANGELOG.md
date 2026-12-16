@@ -12,12 +12,13 @@
   negotiate on `Accept`.
 - ✨ Add support for `render_media` with explicit `serializers:` not needing `freeze_io!`. This means it may render instead of raising `SerializersNotFrozenError` for error handlers.
 - ✨ Add `Vary: Accept` to all negotiated responses.
-- ✨ Add support for `#each` (such as an `Enumerator` for a streaming CSV export).
+- ✨ Add [streaming output](https://github.com/XPBytes/media_types-serialization/issues/313)
 - 🐛 Fix `Content-Type` with parameters (`; charset=utf-8`, a multipart `boundary`).
 - 🐛 Fix `SerializationRegistration#identifier_for` raising `NameError` instead of `UnregisteredMediaTypeUsageError`.
 - 🐛 Fix `NoOutputSerializersDefinedError` not showing its message.
 - 🐛 Fix [problem status ignored for renamed or unknown status symbols](https://github.com/XPBytes/media_types-serialization/issues/319).
 - 🐛 Fix status code dropped when rendering through the API viewer.
+- 🐛 Fix the controller's `serialize` helper raising `ArgumentError` without `serializer:`
 
 ### Upgrading from 2.x
 

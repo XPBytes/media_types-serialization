@@ -81,6 +81,22 @@ class MediaTypes::SerializationTest < Minitest::Test
     end
   end
 
+  class SerializeController < BaseController
+    allow_output_serializer MyResourceSerializer
+    freeze_io!
+
+    def without_serializer
+      self.response_body = [serialize({ title: 'serialized', count: 2, data: {} }, MyResourceMediaType.version(1).identifier)]
+    end
+
+    def with_serializer
+      self.response_body = [
+        serialize({ title: 'serialized', count: 2, data: {} }, MyResourceMediaType.version(1).identifier,
+                  serializer: MyResourceSerializer)
+      ]
+    end
+  end
+
   def setup
     @controller = FakeController.new
     @response = ActionDispatch::Response.new
@@ -129,5 +145,21 @@ class MediaTypes::SerializationTest < Minitest::Test
 
     @controller.dispatch(:action, request, @response)
     assert_equal "<https://google.com>; rel=google; foo=bar", @response['Link']
+  end
+
+  def test_serialize_outputs_with_the_registered_serializers
+    %i[without_serializer with_serializer].each do |action|
+      response = ActionDispatch::Response.new
+      request = ActionDispatch::Request.new({
+        Rack::RACK_INPUT => StringIO.new(''),
+        'HTTP_ACCEPT' => MyResourceMediaType.version(1).identifier
+      })
+
+      SerializeController.new.dispatch(action, request, response)
+
+      result = Oj.load(response.body)
+      assert_equal 'serialized', result['name'], action
+      assert_equal 2, result['number'], action
+    end
   end
 end

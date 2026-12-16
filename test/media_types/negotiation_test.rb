@@ -12,6 +12,7 @@ require 'action_controller/metal/renderers'
 require 'action_controller/metal/rescue'
 require 'action_dispatch/http/request'
 require 'action_dispatch/http/response'
+require 'action_view'
 
 require 'media_types'
 
@@ -70,6 +71,41 @@ class MediaTypes::NegotiationTest < Minitest::Test
         parts << "a,b\n"
         consumed << 2
         parts << "c,d\n"
+      end
+    end
+  end
+
+  # Writes the rows of the object to io, and notes every row it generates (and its end) in the trail.
+  class StreamExportSerializer < ::MediaTypes::Serialization::Base
+    unvalidated 'text/csv'
+
+    # A buffer the size of a row, so every row is sent as it is written.
+    output_raw_stream buffer_size: 4 do |obj, _version, _context, io:|
+      obj[:rows].each do |row|
+        obj[:trail] << row
+        io << row
+      rescue StandardError
+        raise unless obj[:rescue_errors]
+
+        obj[:trail] << :rescued
+      end
+    ensure
+      obj[:trail] << :ensure
+    end
+  end
+
+  # Sets headers first, which a serializer can only do before the body is sent, then streams the rows.
+  class PreludeStreamSerializer < ::MediaTypes::Serialization::Base
+    unvalidated 'text/csv'
+
+    output_raw do |obj, _version, context|
+      obj[:headers].each { |name, value| context.headers[name] = value }
+
+      stream do |io|
+        obj[:rows].each do |row|
+          obj[:trail] << row
+          io << row
+        end
       end
     end
   end
@@ -157,6 +193,44 @@ class MediaTypes::NegotiationTest < Minitest::Test
 
     def index
       render_media(consumed: self.class.consumed)
+    end
+  end
+
+  class StreamExportController < BaseController
+    class << self
+      attr_accessor :state
+    end
+
+    allow_output_serializer StreamExportSerializer, only: %i[export]
+    allow_output_serializer PreludeStreamSerializer, only: %i[prelude]
+    allow_api_viewer serializer: RecordingViewer
+    freeze_io!
+
+    def export
+      render_media(self.class.state)
+    end
+
+    def prelude
+      render_media(self.class.state)
+    end
+  end
+
+  # Renders through ActionView, like ActionController::Base, where `render body:` turns an Enumerator into its #to_s.
+  class ViewStreamController < ActionController::Metal
+    include AbstractController::Callbacks
+    include AbstractController::Rendering
+    include ActionView::Layouts
+    include ActionController::Rendering
+    include ActionController::Renderers
+    include ActionController::Rescue
+
+    include MediaTypes::Serialization
+
+    allow_output_serializer StreamSerializer
+    freeze_io!
+
+    def index
+      render_media(consumed: [])
     end
   end
 
@@ -308,14 +382,124 @@ class MediaTypes::NegotiationTest < Minitest::Test
     assert_equal [1, 2], StreamController.consumed
   end
 
-  def test_api_viewer_shows_placeholder_for_streaming_body
+  def test_enumerator_streams_when_rendering_through_action_view
+    _status, _headers, body = dispatch ViewStreamController, :index, accept: 'text/csv'
+
+    assert_equal ["a,b\n", "c,d\n"], read(body)
+  end
+
+  def test_output_raw_stream_writes_while_the_body_is_read
+    state = stream_state
+    _status, _headers, body = dispatch StreamExportController, :export, accept: 'text/csv'
+
+    assert_equal 200, @response.status
+    assert_equal 'text/csv', media_type
+    assert_empty state[:trail], 'the body was generated before it was sent'
+
+    assert_equal ["a,b\n", "c,d\n", "e,f\n"], read(body)
+    assert_equal ["a,b\n", "c,d\n", "e,f\n", :ensure], state[:trail]
+  end
+
+  def test_to_ary_does_not_generate_a_streaming_body
+    state = stream_state
+    _status, _headers, body = dispatch StreamExportController, :export, accept: 'text/csv'
+
+    # Puma and Rack::ETag (Rack 3) call it. Rails 7.2 answers with an Enumerator over the body, Rails 6.1 with nil.
+    body.to_ary if body.respond_to?(:to_ary)
+
+    assert_empty state[:trail]
+  end
+
+  def test_streaming_sets_the_headers_that_keep_middleware_from_buffering
+    stream_state
+    _status, headers, _body = dispatch StreamExportController, :export, accept: 'text/csv'
+
+    refute_nil header(headers, 'Last-Modified')
+    assert_equal 'no-cache, no-transform', header(headers, 'Cache-Control')
+    assert_equal 'no', header(headers, 'X-Accel-Buffering')
+    assert_nil header(headers, 'Content-Length')
+  end
+
+  def test_streaming_keeps_the_headers_set_before_it
+    stream_state(headers: { 'ETag' => '"export-1"', 'Cache-Control' => 'private', 'X-Accel-Buffering' => 'yes' })
+    _status, headers, _body = dispatch StreamExportController, :prelude, accept: 'text/csv'
+
+    assert_equal '"export-1"', header(headers, 'ETag')
+    assert_nil header(headers, 'Last-Modified')
+    assert_equal 'private, no-transform', header(headers, 'Cache-Control')
+    assert_equal 'yes', header(headers, 'X-Accel-Buffering')
+  end
+
+  def test_stream_sends_the_headers_set_before_it
+    state = stream_state(headers: { 'Content-Disposition' => 'attachment; filename="export.csv"' })
+    _status, headers, body = dispatch StreamExportController, :prelude, accept: 'text/csv'
+
+    assert_equal 'attachment; filename="export.csv"', header(headers, 'Content-Disposition')
+    assert_empty state[:trail]
+    assert_equal "a,b\nc,d\ne,f\n", read(body).join
+  end
+
+  def test_streaming_stops_when_the_client_disconnects
+    state = stream_state(rescue_errors: true)
+    _status, _headers, body = dispatch StreamExportController, :export, accept: 'text/csv'
+
+    received = []
+    assert_raises(IOError) do
+      body.each do |chunk|
+        # Stands in for the server failing to write to a client that went away.
+        raise IOError, 'closed stream' unless received.empty?
+
+        received << chunk
+      end
+    end
+
+    assert_equal ["a,b\n"], received
+    assert_equal ["a,b\n", "c,d\n", :ensure], state[:trail], 'the export went on generating rows nobody receives'
+  end
+
+  def test_rails_middleware_neither_buffers_nor_compresses_a_stream
+    {
+      'no headers' => {},
+      'an ETag' => { 'ETag' => '"export-1"' },
+      'a lowercase etag' => { 'etag' => '"export-1"' },
+      # Rails drops no-transform from a Cache-Control with no-store when it commits the response.
+      'no-store' => { 'Cache-Control' => 'no-store' }
+    }.each do |description, prelude_headers|
+      state = stream_state(headers: prelude_headers)
+      env = Rack::MockRequest.env_for('/things/1', 'HTTP_ACCEPT' => 'text/csv', 'HTTP_ACCEPT_ENCODING' => 'gzip')
+
+      _status, headers, body = rails_middleware.call(env)
+
+      assert_empty state[:trail], "#{description}: the middleware read the body before it was sent"
+      refute header(headers, 'ETag').to_s.start_with?('W/'), "#{description}: Rack::ETag computed an ETag"
+      assert_nil header(headers, 'Content-Encoding'), "#{description}: Rack::Deflater compressed the stream"
+      assert_includes header(headers, 'Cache-Control').to_s, 'no-transform', description
+
+      assert_equal "a,b\nc,d\ne,f\n", read(body).join, description
+      assert_equal ["a,b\n", "c,d\n", "e,f\n"], state[:trail], "#{description}: the body was generated more than once"
+    end
+  end
+
+  def test_api_viewer_shows_a_streaming_body
     StreamController.consumed = []
     RecordingViewer.output = nil
     dispatch StreamController, :index, accept: 'text/html', query: 'api_viewer=last'
 
-    assert_equal 'Enumerator (streaming body)', RecordingViewer.output
+    assert_equal "a,b\nc,d\n", RecordingViewer.output
     assert_equal 'viewer', @response.body
-    assert_empty StreamController.consumed
+    assert_equal [1, 2], StreamController.consumed
+  end
+
+  def test_api_viewer_stops_a_long_stream_and_drops_content_disposition
+    rows = Array.new(200) { "#{'x' * 1023}\n" }
+    state = stream_state(rows: rows, headers: { 'Content-Disposition' => 'attachment; filename="export.csv"' })
+    RecordingViewer.output = nil
+
+    _status, headers, _body = dispatch StreamExportController, :prelude, accept: 'text/html', query: 'api_viewer=last'
+
+    assert_includes RecordingViewer.output, 'truncated'
+    assert_operator state[:trail].size, :<, rows.size, 'the whole stream was generated for the preview'
+    assert_nil header(headers, 'Content-Disposition')
   end
 
   def test_only_each_able_results_other_than_hash_stream
@@ -361,6 +545,39 @@ class MediaTypes::NegotiationTest < Minitest::Test
     env[ActionDispatch::Http::Parameters::PARAMETERS_KEY] = { format: format } unless format.nil?
 
     controller.new.dispatch(action, ActionDispatch::Request.new(env), @response)
+  end
+
+  def stream_state(rows: ["a,b\n", "c,d\n", "e,f\n"], headers: {}, rescue_errors: false)
+    StreamExportController.state = { rows: rows, trail: [], headers: headers, rescue_errors: rescue_errors }
+  end
+
+  # The middleware of a Rails application that act on a response body, in the order Rails adds them (see
+  # Rails::Application::DefaultMiddlewareStack), and Rack::Deflater where config.middleware.use puts it.
+  def rails_middleware
+    endpoint = lambda do |env|
+      StreamExportController.new.dispatch(:prelude, ActionDispatch::Request.new(env), ActionDispatch::Response.new)
+    end
+
+    Rack::Builder.new do
+      use Rack::Head
+      use Rack::ConditionalGet
+      use Rack::ETag, 'no-cache'
+      use Rack::Deflater, sync: false
+      run endpoint
+    end
+  end
+
+  def read(body)
+    chunks = []
+    body.each { |chunk| chunks << chunk.dup }
+    chunks
+  ensure
+    body.close if body.respond_to?(:close)
+  end
+
+  # Rails 6.1 keeps header names as they were set, Rack 3 in lower case.
+  def header(headers, name)
+    headers.find { |key, _value| key.to_s.casecmp?(name) }&.last
   end
 
   # The endpoint description looks up the routes of the Rails application, which these tests do not boot.

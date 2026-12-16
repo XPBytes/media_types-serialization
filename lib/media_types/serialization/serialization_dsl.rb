@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'delegate'
+require 'media_types/serialization/streaming_body'
 
 module MediaTypes
   module Serialization
@@ -133,6 +134,15 @@ module MediaTypes
         @serialization_custom_render = block || lambda { |result| }
 
         serialization_dsl_result
+      end
+
+      ##
+      # Returns a body that streams what the block writes to its io, for use as the result of an +output_raw+ block.
+      # The block runs while the response is being sent, after the action has returned, so set headers before
+      # calling +stream+.
+      #
+      def stream(buffer_size: StreamingBody::DEFAULT_BUFFER_SIZE, &block)
+        StreamingBody.new(buffer_size: buffer_size, &block)
       end
     end
   end
