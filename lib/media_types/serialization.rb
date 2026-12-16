@@ -100,17 +100,24 @@ module MediaTypes
 
     # rubocop:disable Metrics/BlockLength
     class_methods do
+      def on_freeze(&block)
+        raise SerializersAlreadyFrozenError if defined?(@serialization_frozen_called)
+
+        @on_freeze_queue ||= []
+        @on_freeze_queue << block
+      end
+
       def not_acceptable_serializer(serializer, **filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
 
           @serialization_not_acceptable_serializer = serializer
         end
       end
 
       def unsupported_media_type_serializer(serializer, **filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
 
           @serialization_unsupported_media_type_serializer ||= []
           @serialization_unsupported_media_type_serializer.append(serializer)
@@ -118,16 +125,16 @@ module MediaTypes
       end
 
       def clear_unsupported_media_type_serializer!(**filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
 
           @serialization_unsupported_media_type_serializer = []
         end
       end
 
       def input_validation_failed_serializer(serializer, **filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
 
           @serialization_input_validation_failed_serializer ||= []
           @serialization_input_validation_failed_serializer.append(serializer)
@@ -135,8 +142,8 @@ module MediaTypes
       end
 
       def clear_input_validation_failed_serializers!(**filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
 
           @serialization_input_validation_failed_serializer = []
         end
@@ -152,29 +159,27 @@ module MediaTypes
       # @param [(String | NilClass|)[]|NilClass] views the views it should use the serializer for. Use nil for no view
       #
       def allow_output_serializer(serializer, view: nil, views: nil, **filter_opts)
-        raise SerializersAlreadyFrozenError if defined? @serialization_frozen
-        raise ArrayInViewParameterError, :allow_output_serializer if view.is_a? Array
+        raise ArrayInViewParameterError, :allow_output_serializer if view.is_a?(Array)
 
         views = [view] if views.nil?
-        raise ViewsNotAnArrayError unless views.is_a? Array
+        raise ViewsNotAnArrayError unless views.is_a?(Array)
 
-        before_action do
+        on_freeze do
+          @serialization_output_registered = true
           @serialization_available_serializers ||= {}
           @serialization_available_serializers[:output] ||= {}
+
           actions = filter_opts[:only] || :all_actions
           actions = [actions] unless actions.is_a?(Array)
+
           actions.each do |action|
             @serialization_available_serializers[:output][action.to_s] ||= []
             views.each do |v|
               @serialization_available_serializers[:output][action.to_s].push({serializer: serializer, view: v})
             end
           end
-        end
 
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
-
-          @serialization_output_registrations ||= SerializationRegistration.new(:output)
+          next unless action_passes_options?(**filter_opts)
 
           mergeable_outputs = serializer.outputs_for(views: views)
           raise AddedEmptyOutputSerializer, serializer.name if mergeable_outputs.registrations.empty?
@@ -184,10 +189,10 @@ module MediaTypes
       end
 
       def allow_output_html(as: nil, view: nil, layout: nil, formats: [:html], variants: nil, **filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          @serialization_output_registered = true
 
-          @serialization_output_registrations ||= SerializationRegistration.new(:output)
+          next unless action_passes_options?(**filter_opts)
 
           html_registration = SerializationRegistration.new(:output)
           output_identifier = 'text/html'
@@ -217,10 +222,10 @@ module MediaTypes
       end
 
       def allow_output_docs(description, **filter_opts)
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
+        on_freeze do
+          @serialization_output_registered = true
 
-          @serialization_output_registrations ||= SerializationRegistration.new(:output)
+          next unless action_passes_options?(**filter_opts)
 
           docs_registration = SerializationRegistration.new(:output)
           validator = FakeValidator.new('text/vnd.delftsolutions.docs')
@@ -239,16 +244,16 @@ module MediaTypes
       end
 
       def allow_api_viewer(serializer: MediaTypes::Serialization::Serializers::ApiViewer, **filter_opts)
-        before_action do
+        on_freeze do
           @serialization_api_viewer_enabled ||= {}
           actions = filter_opts[:only] || :all_actions
           actions = [actions] unless actions.kind_of?(Array)
           actions.each do |action|
             @serialization_api_viewer_enabled[action.to_s] = true
           end
-        end
 
-        before_action(**filter_opts) do
+          next unless action_passes_options?(**filter_opts)
+
           if request.query_parameters['api_viewer']
             @serialization_override_accept = request.query_parameters['api_viewer'].sub ' ', '+'
             @serialization_wrapping_renderer = serializer
@@ -266,12 +271,11 @@ module MediaTypes
       # @param [(String | NilClass|)[]|NilClass] views the views it should serializer for. Use nil for no view
       #
       def allow_input_serializer(serializer, view: nil, views: nil, **filter_opts)
-        raise SerializersAlreadyFrozenError if defined? @serialization_frozen
-        raise ArrayInViewParameterError, :allow_input_serializer if view.is_a? Array
+        raise ArrayInViewParameterError, :allow_input_serializer if view.is_a?(Array)
         views = [view] if views.nil?
-        raise ViewsNotAnArrayError unless views.is_a? Array
+        raise ViewsNotAnArrayError unless views.is_a?(Array)
 
-        before_action do
+        on_freeze do
           @serialization_available_serializers ||= {}
           @serialization_available_serializers[:input] ||= {}
           actions = filter_opts[:only] || :all_actions
@@ -282,12 +286,8 @@ module MediaTypes
               @serialization_available_serializers[:input][action.to_s].push({serializer: serializer, view: v})
             end
           end
-        end
 
-        before_action(**filter_opts) do
-          raise SerializersAlreadyFrozenError if defined? @serialization_frozen
-
-          @serialization_input_registrations ||= SerializationRegistration.new(:input)
+          next unless action_passes_options?(**filter_opts)
 
           mergeable_inputs = serializer.inputs_for(views: views)
           raise AddedEmptyInputSerializer, serializer.name if mergeable_inputs.registrations.empty?
@@ -297,15 +297,19 @@ module MediaTypes
       end
 
       def allow_all_output(**filter_opts)
-        before_action(**filter_opts) do
-          @serialization_output_registrations ||= SerializationRegistration.new(:output)
+        on_freeze do
+          @serialization_output_registered = true
+
+          next unless action_passes_options?(**filter_opts)
+
           @serialization_output_allow_all ||= true
         end
       end
 
       def allow_all_input(**filter_opts)
-        before_action(**filter_opts) do
-          @serialization_input_registrations ||= SerializationRegistration.new(:input)
+        on_freeze do
+          next unless action_passes_options?(**filter_opts)
+
           @serialization_input_allow_all ||= true
         end
       end
@@ -313,8 +317,20 @@ module MediaTypes
       ##
       # Freezes additions to the serializes and notifies the controller what it will be able to respond to.
       #
+      # The freeze runs before every other callback of the controller, for all of its actions.
+      #
       def freeze_io!(**filter_opts)
-        before_action :serializer_freeze_io_internal, **filter_opts
+        unless filter_opts.empty?
+          raise ArgumentError,
+                "freeze_io! no longer accepts filters (#{filter_opts.keys.join(', ')}): it applies to every action. " \
+                'Use allow_all_output only: [...] for actions that render no media.'
+        end
+
+        raise UnableToRefreezeError if defined?(@serialization_frozen_called)
+
+        @serialization_frozen_called = true
+
+        prepend_before_action :serializer_freeze_io_internal
 
         output_error MediaTypes::Serialization::NoInputReceivedError do |p, _error|
           p.title 'Providing input is mandatory. Please set a Content-Type', lang: 'en'
@@ -366,7 +382,9 @@ module MediaTypes
 
       obj = nil if obj == MEDIA_TYPES_SERIALIZATION_OBJ_IS_UNDEFINED
 
-      raise SerializersNotFrozenError unless defined? @serialization_frozen
+      # Explicit serializers (such as from output_error) have their own registrations.
+      # This makes it so that an error before freeze_io! can still be rendered.
+      raise SerializersNotFrozenError unless serializers || defined?(@serialization_frozen)
 
       if defined? @serialization_not_acceptable_serializer
         not_acceptable_serializer ||= @serialization_not_acceptable_serializer
@@ -381,7 +399,7 @@ module MediaTypes
         end
       end
 
-      identifier = resolve_media_type(request, registration)
+      identifier = resolve_media_type(request, registration, explicit_format: serializers.nil?)
 
       if identifier.nil?
         serialization_render_not_acceptable(registration, not_acceptable_serializer)
@@ -422,10 +440,12 @@ module MediaTypes
 
     def deserialize!(request)
       raise SerializersNotFrozenError unless defined?(@serialization_frozen)
-      raise NoInputReceivedError if request.content_type.blank?
-      raise InputNotAcceptableError unless @serialization_input_registrations.has? request.content_type
 
-      @serialization_input_registrations.call(@serialization_decoded_input, request.content_type, self)
+      input_media_type = serialization_input_media_type(request)
+      raise NoInputReceivedError if input_media_type.nil?
+      raise InputNotAcceptableError unless @serialization_input_registrations.has?(input_media_type)
+
+      @serialization_input_registrations.call(@serialization_decoded_input, input_media_type, self)
     end
 
     def resolve_serializer(request, identifier = nil, registration = @serialization_output_registrations)
@@ -441,16 +461,26 @@ module MediaTypes
 
     private
 
-    def resolve_media_type(request, registration, allow_last: true)
+    def resolve_media_type(request, registration, allow_last: true, explicit_format: true)
       if defined? @serialization_override_accept
         if allow_last && @serialization_override_accept == 'last'
           @serialization_override_accept = registration.registrations.keys.last
         end
 
-        return @serialization_override_accept if registration.has? @serialization_override_accept
+        return @serialization_override_accept if registration.has?(@serialization_override_accept)
 
         # Always render problems in api viewer if we can't show chosen override
-        return 'application/problem+json' if registration.has? 'application/problem+json'
+        return 'application/problem+json' if registration.has?('application/problem+json')
+
+        return nil
+      end
+
+      # An explicit format replaces the Accept header for the action's own registrations.
+      # https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Content_negotiation#agent-driven_negotiation
+      # Errors (explicit serializers) still use the Accept header.
+      if explicit_format && defined?(@serialization_explicit_media_type)
+        return @serialization_explicit_media_type if @serialization_explicit_media_type.present? &&
+                                                     registration.has?(@serialization_explicit_media_type)
 
         return nil
       end
@@ -458,7 +488,6 @@ module MediaTypes
       # Ruby negotiation
       #
       # This is similar to the respond_to logic. It sorts the accept values and tries to match against each option.
-      #
       #
 
       accept_header = Utils::AcceptHeader.new(request.get_header(HEADER_ACCEPT)) || ''
@@ -490,20 +519,76 @@ module MediaTypes
       response.status = :not_acceptable
     end
 
+    # Evaluates the only:, except:, if: and unless: options of a registration the way before_action does,
+    # including a list of conditions for if: (all must hold) and unless: (none may hold).
+    def action_passes_options?(**filter_opts)
+      return false if filter_opts[:only] && !Array(filter_opts[:only]).map(&:to_s).include?(action_name)
+      return false if filter_opts[:except] && Array(filter_opts[:except]).map(&:to_s).include?(action_name)
+      return false if filter_opts[:if] && !Array(filter_opts[:if]).all? { |c| action_filter_option_call(c) }
+      return false if filter_opts[:unless] && Array(filter_opts[:unless]).any? { |c| action_filter_option_call(c) }
+
+      true
+    end
+
+    def action_filter_option_call(callable)
+      return action_filter_option_call(method(callable)) if callable.is_a?(Symbol)
+      raise ArgumentError, "Expected #{callable.class} to be callable" unless callable.respond_to?(:call)
+
+      case callable.arity
+      when -1, 0
+        instance_exec(&callable)
+      when 1
+        instance_exec(self, &callable)
+      else
+        raise ArgumentError, 'Expected 0 or 1 argument for action filter'
+      end
+    end
+
+    # The request's Content-Type without its parameters (such as a charset or a multipart boundary), so that it
+    # matches the identifier it was registered with. Nil when the request has no Content-Type.
+    def serialization_input_media_type(req = request)
+      content_type = req.content_type
+      return nil if content_type.blank?
+
+      content_type.split(';', 2).first.strip.presence
+    end
+
+    # A result that responds to each (such as an Enumerator) is a streaming body. A Hash also responds to each,
+    # but rack cannot send its pairs, so it is rendered as before.
+    def serialization_streaming_body?(result)
+      result.respond_to?(:each) && !result.is_a?(::Hash)
+    end
+
     def serializer_freeze_io_internal
-      raise UnableToRefreezeError if defined? @serialization_frozen
+      @serialization_output_registrations = SerializationRegistration.new(:output)
+      @serialization_input_registrations = SerializationRegistration.new(:input)
 
+      # Run the registrations of the ancestors first, so a subclass can add to or override them.
+      self.class.ancestors.reverse_each do |ancestor|
+        next unless ancestor < MediaTypes::Serialization
+
+        queue = ancestor.instance_variable_get(:@on_freeze_queue)
+        next if queue.nil?
+
+        queue.each { |callback| instance_exec(&callback) }
+      end
+
+      raise NoOutputSerializersDefinedError unless defined?(@serialization_output_registered)
       @serialization_frozen = true
-      @serialization_input_registrations ||= SerializationRegistration.new(:input)
 
-      raise NoOutputSerializersDefinedError unless defined? @serialization_output_registrations
+      # Every response using this gem depends on Accept including those that render without a
+      # serializer such as a redirect. Vary MUST include Accept or caching won't work properly.
+      vary = String(response.headers['Vary']).split(',').map(&:strip).reject(&:empty?)
+      response.set_header('Vary', vary.push('Accept').uniq.join(', '))
 
       # Input content-type negotiation and validation
       all_allowed = false
       all_allowed ||= @serialization_input_allow_all if defined?(@serialization_input_allow_all)
 
+      input_media_type = serialization_input_media_type
+
       input_is_allowed = true
-      input_is_allowed = @serialization_input_registrations.has? request.content_type unless request.content_type.blank?
+      input_is_allowed = @serialization_input_registrations.has?(input_media_type) unless input_media_type.nil?
 
       unless input_is_allowed || all_allowed
         serializers = @serialization_unsupported_media_type_serializer || [
@@ -532,12 +617,12 @@ module MediaTypes
         return
       end
 
-      if input_is_allowed && !request.content_type.blank?
+      if input_is_allowed && !input_media_type.nil?
         begin
           input_data = request.body.read
           @serialization_decoded_input = @serialization_input_registrations.decode(
             input_data,
-            request.content_type,
+            input_media_type,
             self
           )
         rescue InputValidationFailedError => e
@@ -571,6 +656,24 @@ module MediaTypes
           end
           return
         end
+      end
+
+      # An explicit format (a path extension or ?format=) does not take part in server-side
+      # content negotiation.
+      # https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Content_negotiation#agent-driven_negotiation
+      explicit_format = request.path_parameters[:format].presence || request.query_parameters['format'].presence
+      unless explicit_format.nil?
+        @serialization_explicit_media_type = Mime::Type.lookup_by_extension(explicit_format).to_s
+
+        # Check if the explicitly chosen format can be served by the current controller
+        servable = @serialization_explicit_media_type.present? &&
+                   @serialization_output_registrations.has?(@serialization_explicit_media_type)
+        servable ||= defined?(@serialization_output_allow_all) && @serialization_output_allow_all
+        return if servable
+
+        not_acceptable = @serialization_not_acceptable_serializer if defined?(@serialization_not_acceptable_serializer)
+        serialization_render_not_acceptable(@serialization_output_registrations, not_acceptable)
+        return
       end
 
       # Endpoint description media type
@@ -633,32 +736,34 @@ module MediaTypes
 
     def serialization_render_resolved(obj:, identifier:, serializer:, registrations:, options:)
       links = []
-      vary = []
+      # The media type was negotiated (or could have been), so the response varies on Accept.
+      vary = ['Accept']
       context = SerializationDSL.new(serializer, links, vary, context: self)
       result = registrations.call(obj, identifier, self, dsl: context)
 
       if links.any?
         items = links.map do |l|
           href_part = "<#{l[:href]}>"
-          tags = l.to_a.reject { |k, _| k == :href }.map { |k, v| "#{k}=#{v}" }
+          tags = l.except(:href).map { |k, v| "#{k}=#{v}" }
           ([href_part] + tags).join('; ')
         end
         response.set_header('Link', items.join(', '))
       end
 
-      if vary.any?
-        current_vary =
-          (response.headers['Vary'] || '')
-          .split(',')
-          .map(&:strip)
-          .reject(&:empty?)
-          .sort
-        merged_vary = (vary.sort + current_vary).uniq
+      # The list always holds Accept, so the header is always set.
+      current_vary =
+        (response.headers['Vary'] || '')
+        .split(',')
+        .map(&:strip)
+        .reject(&:empty?)
+        .sort
+      merged_vary = (vary.sort + current_vary).uniq
 
-        response.set_header('Vary', merged_vary.join(', '))
-      end
+      response.set_header('Vary', merged_vary.join(', '))
 
       if defined? @serialization_wrapping_renderer
+        result = 'Enumerator (streaming body)' if serialization_streaming_body?(result)
+
         input = {
           identifier: identifier,
           registrations: registrations,
@@ -678,7 +783,12 @@ module MediaTypes
         status = options.delete(:status)
         response.status = status if status
 
-        render body: result, **options
+        if serialization_streaming_body?(result)
+          # Rails sends each part as it comes instead of joining them first.
+          self.response_body = result
+        else
+          render body: result, **options
+        end
 
         response.content_type = registrations.identifier_for(identifier)
       else

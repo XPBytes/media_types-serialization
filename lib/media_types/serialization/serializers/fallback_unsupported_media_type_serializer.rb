@@ -13,10 +13,10 @@ module MediaTypes
 
           available_types = obj[:registrations].registrations.keys
 
-          input = OpenStruct.new(
+          input = {
             media_types: available_types,
             css: CommonCSS.css
-          )
+          }
 
           template = ERB.new <<-TEMPLATE
             <html lang="en">
@@ -50,7 +50,7 @@ module MediaTypes
               </body>
             </html>
           TEMPLATE
-          template.result(input.instance_eval { binding })
+          template.result_with_hash(input)
         end
       end
     end

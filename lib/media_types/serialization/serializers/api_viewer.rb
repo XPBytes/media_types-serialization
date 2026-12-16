@@ -153,7 +153,7 @@ module MediaTypes
           query_parts = query_parts.select { |q| !q.start_with? 'api_viewer=' }
           unviewered_uri.query = query_parts.join('&')
 
-          input = OpenStruct.new(
+          input = {
             original_identifier: original_identifier,
             escaped_output: escaped_output,
             api_fied_links: api_fied_links,
@@ -164,7 +164,7 @@ module MediaTypes
             escape_javascript: method(:escape_javascript),
             unviewered_uri: unviewered_uri,
             token: context.try(:form_authenticity_token)
-          )
+          }
 
           template = ERB.new <<-HTML
             <!DOCTYPE html>
@@ -407,7 +407,7 @@ module MediaTypes
               </body>
             </html>
           HTML
-          template.result(input.instance_eval { binding })
+          template.result_with_hash(input)
         end
       end
     end

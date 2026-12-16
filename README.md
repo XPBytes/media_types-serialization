@@ -86,6 +86,19 @@ end
 While using the controller integration the context will always be set to the current controller.
 This allows you to construct urls.
 
+Call `freeze_io!` once, after all registrations of the class.
+It applies to every action of the controller, and it runs before every other callback of the controller and its ancestors, so any `before_action` can call `render_media`.
+A subclass of a frozen controller can add its own registrations.
+
+### Explicit formats
+
+A format in the path (`/books/1.csv`) or the query (`/books/1?format=csv`) takes the place of the `Accept` header: the action serves that media type, or answers `406 Not Acceptable` when it has no serializer for it (also for an extension Rails does not know).
+The extension is looked up with `Mime::Type.lookup_by_extension`, so `.json` asks for `application/json` and `.csv` for `text/csv`: register those identifiers (for example with `output_alias 'application/json'`) to serve them.
+
+Errors rendered by `output_error` still negotiate on `Accept`, so a `404` on `/books/1.csv` keeps its status.
+
+A route default such as `defaults: { format: :json }` is part of the path parameters of every request to that route, so those requests count as having an explicit format and their `Accept` header is ignored.
+
 ### Adding HATEOAS responses to existing routes
 
 When creating a mobile application it's often useful to allow the app to request a non-html representation of a specific url.
@@ -570,6 +583,28 @@ class BookSerializer < MediaTypes::Serialization::Base
 end
 ```
 
+### Streaming output
+
+A raw output that returns something that responds to `each` (other than a `Hash`), such as an `Enumerator`, becomes the response body as it is.
+Rails then sends each part as it is produced, instead of joining them first:
+
+```ruby
+class BookExportSerializer < MediaTypes::Serialization::Base
+  unvalidated 'text/csv'
+
+  output_raw do |books, version, context|
+    Enumerator.new do |lines|
+      lines << "title,description\n"
+      books.find_each { |book| lines << CSV.generate_line([book.title, book.description]) }
+    end
+  end
+end
+```
+
+The API viewer shows `Enumerator (streaming body)` in place of such a body.
+Of the `render_media` options only `status:` applies to a streaming body.
+Middleware can still collect the whole body before sending it: `Rack::ETag` in Rack 2 does so to compute an `ETag` unless the response already has an `ETag` or `Last-Modified` header, so set one of those when you stream.
+
 ### Remapping media type identifiers
 
 Sometimes you already have old clients using an `application/json` media type identifier when they do requests.
@@ -707,6 +742,7 @@ end
 ```
 
 The exception you specified will be rescued by the controller and will be displayed to the user along with a link to the shared wiki page for that error type.
+The problem is negotiated on the `Accept` header, even when the request has an explicit format, so its status shows.
 Feel free to add instructions there on how clients should solve this problem.
 You can find more information at: [https://docs.delftsolutions.nl/wiki/Error](https://docs.delftsolutions.nl/wiki/Error)
 If you want to override this url you can use the `problem_output.url(href)` function.
@@ -905,7 +941,7 @@ Indicates to clients that they can receive a different response if the indicated
 varies_on_header 'Accept-Language'
 ```
 
-The Vary header is set at two moments during execution. The first moment the header is modified is during the `freeze_io!` handler. The second moment is when `render_media` is called. If you want to modify the Vary header that is returned when the content negotiation fails you need to make sure to run your callback before the `freeze_io!` callback has been run.
+Every response of a controller that uses this gem varies on `Accept`. The `freeze_io!` callback adds `Accept` to the Vary header at the start of each request, so an answer that renders no serializer (a `304 Not Modified`, a redirect, a `head`) carries it too. `render_media` then adds the headers named with `varies_on_header` by the serializer it renders, which includes the `406`, `415`, problem and endpoint description responses.
 
 ### Controller definition
 
@@ -916,7 +952,7 @@ These functions are available during the controller definition if you add `inclu
 Configure the controller to allow the client to request responses emitted by the specified serializer.
 Optionally allows you to specify which views to allow by passing an array in the views parameter.
 
-Accepts the same filters as `before_action`.
+Accepts the `only:`, `except:`, `if:` and `unless:` filters of `before_action`. They are evaluated when the freeze runs, before any other callback (see `freeze_io!`).
 
 #### `allow_output_html( as: nil, view: nil, layout: nil, **filters )`
 
@@ -925,14 +961,14 @@ Allows falling back to the default Rails view rendering when the client asks for
 The `Content-Type` of the response will be `text/html` if the `as:` parameter is unset.
 If the `as:` parameter is set, it will include it in the variant parameter: `text/html; variant=application/vnd.xpbytes.borderless`.
 
-Accepts the same filters as `before_action`.
+Accepts the `only:`, `except:`, `if:` and `unless:` filters of `before_action`. They are evaluated when the freeze runs, before any other callback (see `freeze_io!`).
 You can set the template to use using the `view:` parameter.
 
 #### `allow_output_docs( description, **filters )`
 
 Outputs the specified description as help information.
 
-Accepts the same filters as `before_action`.
+Accepts the `only:`, `except:`, `if:` and `unless:` filters of `before_action`. They are evaluated when the freeze runs, before any other callback (see `freeze_io!`).
 
 #### `output_error(klazz, serializers = []) do`
 
@@ -944,11 +980,20 @@ The `text/html` response can be overridden by supplying an additional serializer
 Configure the controller to allow the client to send bodies with a `Content-Type` that can be deserialized using the specified serializer.
 Optionally allows you to specify which views to allow by passing an array in the views parameter.
 
-Accepts the same filters as `before_action`.
+Accepts the `only:`, `except:`, `if:` and `unless:` filters of `before_action`. They are evaluated when the freeze runs, before any other callback (see `freeze_io!`).
 
 #### `allow_all_input( **filters )`
 
 Disables input deserialization. Running `deserialize` while allowing all input will result in an error being thrown.
+
+#### `allow_all_output( **filters )`
+
+Lets the actions it applies to answer whatever the `Accept` header asks for, instead of `406 Not Acceptable`.
+Use it for actions that render no media, such as a `destroy` that calls `head :no_content`:
+
+```ruby
+allow_all_output only: %i[destroy]
+```
 
 #### `not_acceptable_serializer( serializer )`
 
@@ -974,10 +1019,25 @@ Clears the list of serializers used to render the error when the client supplies
 
 Enables rendering the api viewer when adding the `api_viewer=last` query parameter to the url.
 
-#### `freeze_io!(**filter_opts)`
+#### `freeze_io!`
 
 Registers serialization and deserialization in the controller.
 This function must be called before using the controller.
+
+Call it once, after all registrations of the class: a registration after it raises `SerializersAlreadyFrozenError`, and a second call raises `UnableToRefreezeError`.
+A subclass of a frozen controller can add registrations, and can call `freeze_io!` again.
+It takes no filters: it applies to every action, so give actions that render no media an output (for example with `allow_all_output only: %i[destroy]`).
+
+The freeze is prepended to the callbacks, so it runs before every other callback of the controller and its ancestors, including Rails' CSRF check.
+At the start of every request it:
+
+- runs the registrations of the controller and its ancestors, evaluating their filters for the current action;
+- adds `Accept` to the `Vary` header;
+- answers `415 Unsupported Media Type` or `400 Bad Request` when the input cannot be accepted or does not validate;
+- answers `406 Not Acceptable` when neither the explicit format nor the `Accept` header can be served, or answers with the endpoint description when it is asked for.
+
+Because these answers come first, they come before your authentication callbacks.
+A callback that is prepended after `freeze_io!` (such as `protect_from_forgery prepend: true`) runs before the freeze; an error it raises is still rendered by `output_error`.
 
 ### Controller usage
 
@@ -1001,6 +1061,7 @@ end
 Try to _avoid changing state_ in this block.
 
 If you want to render with different serializers than defined in the controller you can pass an array of serializers in the `serializers` property.
+Those are negotiated on the `Accept` header only (an explicit format does not apply to them), and they do not need the freeze, so a callback that runs before it can render them.
 
 If you want to override the serializer that is used to render the response when no acceptable Content-Type could be negotiated you can pass the desired serializer in the `not_acceptable_serializer` property.
 

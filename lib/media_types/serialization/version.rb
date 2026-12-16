@@ -2,6 +2,6 @@
 
 module MediaTypes
   module Serialization
-    VERSION = '2.2.1'
+    VERSION = '3.0.0'
   end
 end

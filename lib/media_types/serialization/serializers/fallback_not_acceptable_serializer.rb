@@ -34,12 +34,12 @@ module MediaTypes
             end
           end
 
-          input = OpenStruct.new(
+          input = {
             media_types: available_types,
             has_viewer: obj[:has_viewer],
             css: CommonCSS.css,
             acceptable_types: obj[:request].headers["Accept"] || "<none>",
-          )
+          }
 
           template = ERB.new <<-TEMPLATE
             <html lang="en">
@@ -77,7 +77,7 @@ module MediaTypes
               </body>
             </html>
           TEMPLATE
-          template.result(input.instance_eval { binding })
+          template.result_with_hash(input)
         end
       end
     end

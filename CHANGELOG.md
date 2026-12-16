@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.0.0
+
+- 💥 Breaking: change `freeze_io!` to take no options. A controller uses the gem for all its actions, or none.
+- 💥 Breaking: change freeze order (`prepend_before_action`). It now runs first. Registrations queue up (`on_freeze`) and run at the start of
+  every request, before all other callbacks of the controller and its ancestors, including Rails' CSRF check.
+  Any `before_action` can now call `render_media`.
+- 💥 Breaking: change `allow_*`, `*_serializer`, `clear_*` registrations. That now raise `SerializersAlreadyFrozenError` when the same
+  class already called `freeze_io!`. A subclass of a frozen controller can still add registrations.
+- 💥 Breaking: accept explicit formats (path extension or `?format=`). These trump the `Accept` header. Errors rendered with explicit serializers (`output_error`) still
+  negotiate on `Accept`.
+- ✨ Add support for `render_media` with explicit `serializers:` not needing `freeze_io!`. This means it may render instead of raising `SerializersNotFrozenError` for error handlers.
+- ✨ Add `Vary: Accept` to all negotiated responses.
+- ✨ Add support for `#each` (such as an `Enumerator` for a streaming CSV export).
+- 🐛 Fix `Content-Type` with parameters (`; charset=utf-8`, a multipart `boundary`).
+- 🐛 Fix `SerializationRegistration#identifier_for` raising `NameError` instead of `UnregisteredMediaTypeUsageError`.
+- 🐛 Fix `NoOutputSerializersDefinedError` not showing its message.
+
+### Upgrading from 2.x
+
+- Remove the options from `freeze_io!`.
+- Move every registration above `freeze_io!`.
+- `if:` and `unless:` conditions of registrations are now evaluated inside the freeze, before every other callback.
+  A condition that reads state set by another `before_action` (such as `current_user` from authentication) won't work.
+- Remove default formats or make sure the format is served.
+- Update links that relied on content-neg via `Accept` while carrying an extension (`/thing.json`).
+
 ## 2.2.1
 
 - 🐛 Fix [output error failures on missing input](https://github.com/XPBytes/media_types-serialization/issues/267)

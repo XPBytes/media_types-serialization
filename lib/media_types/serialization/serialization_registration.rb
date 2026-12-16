@@ -92,7 +92,7 @@ module MediaTypes
 
       def identifier_for(input_identifier)
         registration = registrations[input_identifier]
-        raise UnregisteredMediaTypeUsageError.new(media_type, registrations.keys) if registration.nil?
+        raise UnregisteredMediaTypeUsageError.new(input_identifier, registrations.keys) if registration.nil?
 
         registration.display_identifier
       end

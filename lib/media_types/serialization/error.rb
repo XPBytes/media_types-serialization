@@ -174,7 +174,7 @@ module MediaTypes
     end
 
     class NoOutputSerializersDefinedError < ConfigurationError
-      def intialize
+      def initialize
         super("Called freeze_io! without any allowed output serializers. Users won't be able to make any requests. Please make sure to add at least one allow_output_serializer call to your controller.")
       end
     end
