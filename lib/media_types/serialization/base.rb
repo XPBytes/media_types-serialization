@@ -86,6 +86,20 @@ module MediaTypes
           end
         end
 
+        ##
+        # Like +output_raw+, but the block writes the output to +io:+ while the response is being sent, instead of
+        # returning it. It runs after the action has returned, when the headers are already sent: to set headers,
+        # use +output_raw+ and return +stream { |io| ... }+ from it.
+        #
+        def output_raw_stream(view: nil, version: nil, versions: nil, suffix: nil,
+                              buffer_size: StreamingBody::DEFAULT_BUFFER_SIZE, &block)
+          output_raw(view: view, version: version, versions: versions, suffix: suffix) do |obj, output_version, context|
+            stream(buffer_size: buffer_size) do |io|
+              instance_exec(obj, output_version, context, io: io, &block)
+            end
+          end
+        end
+
         def output_alias(
           media_type_identifier,
           view: nil,

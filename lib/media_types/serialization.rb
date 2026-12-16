@@ -357,11 +357,34 @@ module MediaTypes
     end
     # rubocop:enable Metrics/BlockLength
 
+    ##
+    # The Rack response of the action (ActionController::Metal#dispatch ends with it), after Rails committed it.
+    #
+    # When Rails commits a response it rebuilds Cache-Control, and drops directives such as no-transform when the
+    # response also has no-store (see merge_and_normalize_cache_control! in action_dispatch/http/cache.rb). A streaming
+    # body gets no-transform back here, so Rack::Deflater still leaves it alone.
+    #
+    def to_a
+      rack_response = super
+      return rack_response unless defined?(@serialization_streaming) && @serialization_streaming
+
+      headers = rack_response[1]
+      name = headers.keys.find { |key| key.to_s.casecmp?('Cache-Control') } || 'Cache-Control'
+      directives = headers[name].to_s.split(',').map(&:strip).reject(&:empty?)
+
+      unless directives.any? { |directive| directive.casecmp?('no-transform') }
+        headers[name] = (directives << 'no-transform').join(', ')
+      end
+
+      rack_response
+    end
+
     protected
 
-    def serialize(victim, media_type, serializer: Object.new, links: [], vary: ['Accept'])
+    # Inside MediaTypes, Object is MediaTypes::Object (a SimpleDelegator), hence ::Object.
+    def serialize(victim, media_type, serializer: ::Object.new, links: [], vary: ['Accept'])
       context = SerializationDSL.new(serializer, links, vary, context: self)
-      context.instance_exec { @serialization_output_registrations.call(victim, media_type, context) }
+      @serialization_output_registrations.call(victim, media_type, self, dsl: context)
     end
 
     MEDIA_TYPES_SERIALIZATION_OBJ_IS_UNDEFINED = ::Object.new
@@ -557,6 +580,41 @@ module MediaTypes
     # but rack cannot send its pairs, so it is rendered as before.
     def serialization_streaming_body?(result)
       result.respond_to?(:each) && !result.is_a?(::Hash)
+    end
+
+    # The names a header is set under, in any case. Rails 6.1 keeps the headers in a case-sensitive Hash.
+    def serialization_header_names(name)
+      response.headers.keys.select { |key| key.to_s.casecmp?(name) }
+    end
+
+    ##
+    # Sets the headers that keep middleware and proxies from collecting a streaming body before sending it, without
+    # changing what the serializer or the controller already set.
+    #
+    def serialization_prepare_streaming_headers!
+      @serialization_streaming = true
+
+      serialization_header_names('Content-Length').each { |name| response.headers.delete(name) }
+
+      # Rack::ETag reads the whole body to compute an ETag (and on Rack 3 the server then reads it a second time),
+      # unless the response already has an ETag or a Last-Modified.
+      if serialization_header_names('ETag').empty? && serialization_header_names('Last-Modified').empty?
+        response.headers['Last-Modified'] = Time.now.httpdate
+      end
+
+      # no-transform keeps Rack::Deflater (and compressing proxies) from buffering the body. Rails only rebuilds
+      # Cache-Control under that name, so a value set under another case is moved there.
+      names = serialization_header_names('Cache-Control')
+      directives = names.flat_map { |name| response.headers[name].to_s.split(',') }.map(&:strip).reject(&:empty?)
+      names.each { |name| response.headers.delete(name) }
+
+      # Cache settings made through Rails (such as expires_in) are only added when the response is committed.
+      directives << 'no-cache' if directives.empty? && response.cache_control.empty?
+      directives << 'no-transform' unless directives.any? { |directive| directive.casecmp?('no-transform') }
+      response.headers['Cache-Control'] = directives.join(', ')
+
+      # nginx and the Google Cloud load balancer buffer a response unless it says not to.
+      response.headers['X-Accel-Buffering'] = 'no' if serialization_header_names('X-Accel-Buffering').empty?
     end
 
     def serializer_freeze_io_internal
@@ -767,7 +825,13 @@ module MediaTypes
       response.status = status if status
 
       if defined? @serialization_wrapping_renderer
-        result = 'Enumerator (streaming body)' if serialization_streaming_body?(result)
+        if serialization_streaming_body?(result)
+          # Show the start of the stream. Reading stops at the limit, which also stops generating the rest.
+          result = StreamingBody.preview(result)
+
+          # The viewer is a page to look at, not a file to download.
+          serialization_header_names('Content-Disposition').each { |name| response.headers.delete(name) }
+        end
 
         input = {
           identifier: identifier,
@@ -786,8 +850,11 @@ module MediaTypes
 
       if context.serialization_custom_render.nil?
         if serialization_streaming_body?(result)
-          # Rails sends each part as it comes instead of joining them first.
-          self.response_body = result
+          serialization_prepare_streaming_headers!
+
+          # Rails sends each part as it comes instead of joining them first. Wrapped, any body stops generating
+          # when the client disconnects, also when its own code rescues the error.
+          self.response_body = StreamingBody.wrap(result)
         else
           render body: result, **options
         end

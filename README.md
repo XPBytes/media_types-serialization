@@ -585,25 +585,60 @@ end
 
 ### Streaming output
 
-A raw output that returns something that responds to `each` (other than a `Hash`), such as an `Enumerator`, becomes the response body as it is.
-Rails then sends each part as it is produced, instead of joining them first:
+Large outputs, such as an export of every book, should not be built in memory first.
+With `output_raw_stream` the serializer writes its output to `io:` while the response is being sent:
+
+```ruby
+class BookExportSerializer < MediaTypes::Serialization::Base
+  unvalidated 'text/csv'
+
+  output_raw_stream do |books, version, context, io:|
+    CSV(io) do |csv|
+      csv << %w[title description]
+      books.find_each { |book| csv << [book.title, book.description] }
+    end
+  end
+end
+```
+
+The block runs after the action has returned, while the server sends the response, so the headers have already gone out.
+To set headers (for example a file name), use `output_raw` and return `stream` from it: the code before `stream` runs during the action.
 
 ```ruby
 class BookExportSerializer < MediaTypes::Serialization::Base
   unvalidated 'text/csv'
 
   output_raw do |books, version, context|
-    Enumerator.new do |lines|
-      lines << "title,description\n"
-      books.find_each { |book| lines << CSV.generate_line([book.title, book.description]) }
+    context.headers['Content-Disposition'] = 'attachment; filename="books.csv"'
+
+    stream do |io|
+      CSV(io) { |csv| books.find_each { |book| csv << [book.title, book.description] } }
     end
   end
 end
 ```
 
-The API viewer shows `Enumerator (streaming body)` in place of such a body.
+The io takes `<<`, `write` and `print`, so `CSV(io)`, `IO.copy_stream` and most writers can use it.
+Small writes are collected into chunks of 64 KiB (`buffer_size:` on `output_raw_stream` and `stream` changes this); the first write goes out at once.
+
+A raw output that returns anything else that responds to `each` (other than a `Hash`), such as an `Enumerator`, is streamed as well, part by part.
+
+When the client disconnects, the server fails to write and the stream stops within a few chunks: the block is ended (its `ensure` runs), even when it rescues errors, and the error goes back to the server.
+This works as long as the io is written from the block itself, not from another thread or fiber.
+An error raised in the block after the response has started cuts the response short: it can no longer be rendered as a problem.
+
+So that nothing collects the whole body before sending it, a streaming response gets these headers, unless they were already set:
+
+- `Last-Modified` (unless there is an `ETag`), so `Rack::ETag` does not read the body to compute an `ETag`. In Rack 3 it would otherwise run the stream twice.
+- `Cache-Control: no-cache, no-transform` (or `no-transform` added to the `Cache-Control` you set), so `Rack::Deflater` and compressing proxies leave it alone. The gem adds `no-transform` back if Rails drops it, which Rails does for `no-store`.
+- `X-Accel-Buffering: no`, so nginx (and the Google Cloud load balancer) pass it on as it comes.
+- No `Content-Length`.
+
+Middleware that reads the whole body still defeats streaming. `Rack::ContentLength` (added by `rackup`, not by Rails) and `Rack::MiniProfiler` are known to.
+Controllers that include `ActionController::Live` are not supported.
+
 Of the `render_media` options only `status:` applies to a streaming body.
-Middleware can still collect the whole body before sending it: `Rack::ETag` in Rack 2 does so to compute an `ETag` unless the response already has an `ETag` or `Last-Modified` header, so set one of those when you stream.
+The API viewer shows the first 64 KiB of a streaming body and then stops it, and leaves out its `Content-Disposition`.
 
 ### Remapping media type identifiers
 
@@ -792,6 +827,12 @@ Output is not validated.
 By default, `input_raw` is expected to _not_ be JSON.
 Override `suffix` with `:json` if it _is_ JSON.
 
+#### `output_raw_stream( view:, version:, versions:, suffix:, buffer_size: 64 * 1024 ) do |obj, version, context, io:|`
+
+Like `output_raw`, but the block writes the output to `io` instead of returning it, while the response is being sent.
+The block runs after the action has returned, so it cannot set headers: use `output_raw` with `stream` for that.
+See [Streaming output](#streaming-output).
+
 #### `output_alias( media_type_identifier, view:, hide_variant: false, suffix: '~' )`
 
 Defines a legacy mapping. This will make the deserializer parse the media type `media_type_identifier` as if it was version `nil` of the specified view.
@@ -932,6 +973,12 @@ This redirects the user to the specified url when this serializer is rendered. T
 #### `suppress_render do |result|`
 
 Replaces the render at the end of `render_media` and substitutes it with the contents of the block.
+
+#### `stream( buffer_size: 64 * 1024 ) do |io|`
+
+Returns a streaming body for an `output_raw` block to return: the block writes the output to `io` while the response is being sent.
+Set headers before calling `stream`.
+See [Streaming output](#streaming-output).
 
 #### `varies_on_header(header)`
 
