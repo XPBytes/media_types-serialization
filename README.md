@@ -728,6 +728,12 @@ class BookController < ActionController::API
 end
 ```
 
+When the routes of the URL also take a `POST`, `PUT` or `DELETE` for the same controller, the viewer has a form to send one.
+It looks the routes up in [`serialization_routes`](#serialization_routes), which are those of the Rails application unless you override it.
+If the controller checks a CSRF token (`protect_from_forgery`, as in `ActionController::Base`), the form sends the token of `form_authenticity_token` in the `X-CSRF-Token` header.
+It sends no token when the controller checks none (`ActionController::API`) or when forgery protection is off.
+With a CSRF check of your own instead of Rails', define `form_authenticity_token` on the controller (it may be private) to have the form send your token in that header.
+
 You can also output custom HTML:
 
 ```ruby
@@ -1134,6 +1140,26 @@ Does the same as `deserialize( request )` but gives the client an error page if 
 #### `resolve_serializer(request, identifier = nil, registration = @serialization_output_registration)`
 
 Returns the serializer class that will handle the given request.
+
+#### `serialization_routes`
+
+Returns the routes in which the API viewer (for its reply form) and the endpoint description look up what else the URL of a request accepts.
+They call `recognize_path(path)` and `recognize_path(path, method: 'POST')` on it, which returns the `:controller` and `:action` of the route, or raises `ActionController::RoutingError` when none matches.
+
+Defaults to `Rails.application.routes`, or to none (`nil`) without a Rails application: the viewer then has no reply form and the endpoint description lists no methods.
+Override it in the controller to use other routes, such as an `ActionDispatch::Routing::RouteSet` of your own:
+
+```ruby
+class BookController < ActionController::API
+  include MediaTypes::Serialization
+
+  protected
+
+  def serialization_routes
+    MyApp.routes
+  end
+end
+```
 
 ## Customization
 

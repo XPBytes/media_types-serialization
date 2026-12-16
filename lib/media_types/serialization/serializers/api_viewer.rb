@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'media_types/serialization/base'
+require 'media_types/serialization/utils/routes'
 require 'erb'
 require 'cgi'
 
@@ -16,7 +17,7 @@ module MediaTypes
           return uri unless viewer.host == current_host
 
           query_parts = viewer.query&.split('&') || []
-          query_parts = query_parts.reject { |p| p.starts_with?('api_viewer=') }
+          query_parts = query_parts.reject { |p| p.start_with?('api_viewer=') }
           query_parts.append("api_viewer=#{type}")
           viewer.query = query_parts.join('&')
           viewer.to_s
@@ -36,24 +37,7 @@ module MediaTypes
         def self.allowed_replies(context, actions = {})
           actions = {} if actions.nil?
 
-          request_path = context.request.original_fullpath.split('?')[0]
-
-          path_prefix = ENV.fetch('RAILS_RELATIVE_URL_ROOT') { '' }
-          request_path = request_path.sub(path_prefix, '')
-
-          my_controller = Rails.application.routes.recognize_path request_path
-          possible_replies = ['POST', 'PUT', 'DELETE']
-          enabled_replies = {}
-          possible_replies.each do |m|
-            begin
-              found_controller = Rails.application.routes.recognize_path request_path, method: m
-              if found_controller[:controller] == my_controller[:controller]
-                enabled_replies[m] = found_controller[:action]
-              end
-            rescue ActionController::RoutingError
-              # not available
-            end
-          end
+          enabled_replies = Utils::Routes.actions(context, %w[POST PUT DELETE])
 
           input_definitions = actions[:input] || {}
           output_definitions = actions[:output] || {}
@@ -77,6 +61,18 @@ module MediaTypes
           end
 
           result
+        end
+
+        # The token the reply form sends in the X-CSRF-Token header.
+        #
+        # Rails' form_authenticity_token and protect_against_forgery? are private, so they are
+        # looked up with private methods included (try skips them). A controller with a CSRF check
+        # of its own instead of Rails' can define {form_authenticity_token}.
+        def self.authenticity_token(context)
+          return nil unless context.respond_to?(:form_authenticity_token, true)
+          return nil if context.respond_to?(:protect_against_forgery?, true) && !context.send(:protect_against_forgery?)
+
+          context.send(:form_authenticity_token)
         end
 
         def self.escape_javascript(value)
@@ -153,6 +149,8 @@ module MediaTypes
           query_parts = query_parts.select { |q| !q.start_with? 'api_viewer=' }
           unviewered_uri.query = query_parts.join('&')
 
+          replies = allowed_replies(context, obj[:actions])
+
           input = {
             original_identifier: original_identifier,
             escaped_output: escaped_output,
@@ -160,10 +158,10 @@ module MediaTypes
             media_types: media_types,
             css: CommonCSS.css,
             etag: obj[:etag],
-            allowed_replies: allowed_replies(context, obj[:actions]),
+            allowed_replies: replies,
             escape_javascript: method(:escape_javascript),
             unviewered_uri: unviewered_uri,
-            token: context.try(:form_authenticity_token)
+            token: replies.any? ? authenticity_token(context) : nil
           }
 
           template = ERB.new <<-HTML
@@ -232,7 +230,7 @@ module MediaTypes
                             </div>
                             <textarea name="request-content"></textarea>
                             <% if token %>
-                            <input type="hidden" name="authenticity_token" value="<%= token %>">
+                            <input type="hidden" name="authenticity_token" value="<%= CGI::escapeHTML(token.to_s) %>">
                             <% end %>
                             <input type="submit" name="submit" value="Reply"><span id="reply-status-code" hidden> - sending...</span>
                             <hr>
@@ -328,7 +326,9 @@ module MediaTypes
                                 const method = methodElem.value
                                 const requestContentType = requestTypeElem.value
                                 const requestContent = contentElem.value
-                                const token = tokenElem.value
+
+                                // Absent when the server checks no CSRF token.
+                                const token = tokenElem ? tokenElem.value : ""
 
                                 let responseAccept = responseTypeElem.value + ", application/problem+json; q=0.2, */*; q=0.1"
                                 if (responseTypeElem.value == "") {

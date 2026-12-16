@@ -76,6 +76,24 @@ class MediaTypes::ProblemTest < Minitest::Test
     assert_equal( 'nl-NL', result['title'] )
   end
 
+  def test_error_output_html_in_the_language_asked_for
+    request = ActionDispatch::Request.new({
+      Rack::RACK_INPUT => '',
+      'HTTP_ACCEPT' => 'text/html, text/vnd.delftsolutions.docs; q=0.1',
+      'HTTP_ACCEPT_LANGUAGE' => 'nl'
+    })
+
+    begin
+      @controller.dispatch(:error, request, @response)
+    rescue FooError => e
+      @controller.rescue_with_handler e
+    end
+    assert_equal 403, @response.status
+    assert_equal 'text/html', @response.content_type.split(';').first
+    assert_includes @response.body, 'nl-NL'
+    refute_includes @response.body, 'en-US'
+  end
+
   def test_status_code_resolves_symbols_and_integers
     problem = MediaTypes::Problem.new(FooError.new('test'))
 

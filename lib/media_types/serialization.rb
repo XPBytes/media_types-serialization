@@ -482,6 +482,17 @@ module MediaTypes
       registration.serializer
     end
 
+    # The routes in which the API viewer and the endpoint description look up what else the URL of the request
+    # accepts. They call recognize_path(path) and recognize_path(path, method: 'POST') on it, which returns the
+    # :controller and :action of the route, or raises ActionController::RoutingError when none matches.
+    #
+    # Defaults to the routes of the Rails application, or none (nil) without one. Override it to use other routes.
+    def serialization_routes
+      return nil unless defined?(::Rails) && ::Rails.respond_to?(:application)
+
+      ::Rails.application&.routes
+    end
+
     private
 
     def resolve_media_type(request, registration, allow_last: true, explicit_format: true)
