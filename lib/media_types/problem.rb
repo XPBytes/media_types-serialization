@@ -45,10 +45,10 @@ module MediaTypes
       custom_attributes[str_name] = value
     end
 
+    # Accepts what Rails' `render status:` accepts: a symbol (including the names that Rack renamed, such as
+    # :unprocessable_entity), an Integer or a numeric String. Raises ArgumentError for an unknown symbol.
     def status_code(code)
-      code = Rack::Utils::SYMBOL_TO_STATUS_CODE[code] if code.is_a? Symbol
-
-      self.response_status_code = code
+      self.response_status_code = Rack::Utils.status_code(code)
     end
 
     def instance

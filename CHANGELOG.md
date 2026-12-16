@@ -16,6 +16,8 @@
 - 🐛 Fix `Content-Type` with parameters (`; charset=utf-8`, a multipart `boundary`).
 - 🐛 Fix `SerializationRegistration#identifier_for` raising `NameError` instead of `UnregisteredMediaTypeUsageError`.
 - 🐛 Fix `NoOutputSerializersDefinedError` not showing its message.
+- 🐛 Fix [problem status ignored for renamed or unknown status symbols](https://github.com/XPBytes/media_types-serialization/issues/319).
+- 🐛 Fix status code dropped when rendering through the API viewer.
 
 ### Upgrading from 2.x
 

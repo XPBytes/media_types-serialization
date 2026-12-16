@@ -761,6 +761,11 @@ module MediaTypes
 
       response.set_header('Vary', merged_vary.join(', '))
 
+      # Set before every kind of render, so the API viewer keeps it too. A custom render (such as a
+      # redirect) runs later and may still set its own.
+      status = options.delete(:status)
+      response.status = status if status
+
       if defined? @serialization_wrapping_renderer
         result = 'Enumerator (streaming body)' if serialization_streaming_body?(result)
 
@@ -780,9 +785,6 @@ module MediaTypes
       end
 
       if context.serialization_custom_render.nil?
-        status = options.delete(:status)
-        response.status = status if status
-
         if serialization_streaming_body?(result)
           # Rails sends each part as it comes instead of joining them first.
           self.response_body = result
